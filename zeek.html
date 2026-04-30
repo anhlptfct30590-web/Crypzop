@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Zeek's Kanabo Market Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+html,body{
+  height:100%;margin:0;
+  font-family:Arial,sans-serif;
+  background:#0f172a;color:white;
+}
+body{display:flex;justify-content:center;align-items:center;}
+.card{
+  width:70%;height:90vh;
+  background:#020617;border-radius:12px;
+  padding:20px;border:1px solid #334155;
+  display:flex;flex-direction:column;
+}
+.header{
+  position:sticky;top:0;z-index:10;
+  background:#020617;padding:16px 0;
+  border-bottom:1px solid #334155;
+  display:flex;flex-wrap:wrap;gap:20px;align-items:center;
+}
+.item-name{
+  font-size:32px;font-weight:bold;
+  color:#ef4444;text-shadow:0 0 6px #fca5a5;
+}
+.info span{font-size:18px;margin-right:14px}
+
+.price-change{
+  display:inline-flex;align-items:center;gap:6px;
+  font-weight:bold;
+}
+.price-up{color:#22c55e;}
+.price-down{color:#ef4444;}
+.price-change svg{width:16px;height:16px}
+
+.chart-container{flex:1;overflow:auto;padding-top:16px}
+canvas{width:100%!important;margin-bottom:20px}
+.volume-title{font-size:18px;color:#cbd5f5;font-weight:bold}
+
+/* ===== SEARCH ===== */
+#searchBox{
+  position:fixed;
+  top:20px;left:50%;
+  transform:translateX(-50%);
+  background:#1e293b;
+  border:1px solid #334155;
+  border-radius:10px;
+  padding:10px;
+  min-width:320px;
+  display:none;
+  z-index:9999;
+}
+#searchInput{
+  width:100%;
+  padding:8px;
+  border:none;
+  border-radius:6px;
+  font-size:16px;
+  outline:none;
+}
+.search-item{
+  padding:6px 8px;
+  border-radius:6px;
+  cursor:pointer;
+}
+.search-item:hover{background:#334155}
+</style>
+</head>
+
+<body>
+<div class="card">
+  <div class="header">
+    <div class="item-name">Zeek's Kanabo</div>
+    <div class="info">
+      <span>Value: <b id="currentValue"></b></span>
+      <span>Trend: <b id="trendText"></b></span>
+      <span>Growth: <b id="growthText"></b></span>
+      <span>Volatility: <b id="volatilityText"></b></span>
+      <span>Price Change: <b id="priceChange" class="price-change"></b></span>
+    </div>
+  </div>
+
+  <div class="chart-container">
+    <canvas id="valueChart" height="260"></canvas>
+    <div class="volume-title">Trading Volume</div>
+    <canvas id="volumeChart" height="130"></canvas>
+  </div>
+</div>
+
+<script>
+/* ===== DATA ===== */
+const labels=["10/2024","11/2024","12/2024","1/2025","2/2025","3/2025","4/2025","5/2025","6/2025","7/2025","8/2025","9/2025","10/2025","11/2025","12/2025","1/2026"];
+const valueData=[105,150,180,370,340,350,300,340,310,350,400,560,600,700,680,660];
+const avgOfferData=[235,260,470,420,380,310,340,390,370,420,460,440,57,882,700,812];
+
+/* ===== ADJUSTED VALUE ===== */
+let adjustedValue = [...valueData];
+
+
+/* ===== MA ===== */
+function calcMA(data,p){
+  return data.map((_,i,a)=>{
+    if(i<p-1) return null;
+    let s=0;for(let j=0;j<p;j++) s+=a[i-j];
+    return +(s/p).toFixed(1);
+  });
+}
+const ma2 = calcMA(valueData, 2);
+const ma3 = calcMA(valueData, 3);
+/* ===== HEADER ===== */
+const first=valueData[0];
+const currentPrice=535;
+const previousPrice=525;
+
+currentValue.textContent=currentPrice;
+trendText.textContent="Stable";
+trendText.style.color="#22c55e";
+growthText.textContent=(((currentPrice-first)/first)*100).toFixed(2)+"%";
+growthText.style.color="#22c55e";
+
+/* ===== VOLATILITY ===== */
+let vol=0;
+for(let i=1;i<adjustedValue.length;i++){
+  vol+=Math.abs((adjustedValue[i]-adjustedValue[i-1])/adjustedValue[i-1])*100;
+}
+volatilityText.textContent=(vol/(adjustedValue.length-1)).toFixed(2)+"%";
+volatilityText.style.color="#22c55e";
+
+/* ===== PRICE CHANGE ===== */
+const diff=currentPrice-previousPrice;
+const percent=(diff/previousPrice)*100;
+priceChange.classList.add(diff>=0?"price-up":"price-down");
+priceChange.innerHTML=`
+<svg viewBox="0 0 24 24" fill="currentColor">
+<path d="${diff>=0?"M12 4l-7 8h4v8h6v-8h4z":"M12 20l7-8h-4V4h-6v8H5z"}"/>
+</svg>
+${diff>=0?"+":""}${diff} (${percent.toFixed(2)}%)
+`;
+
+/* ===== CROSSHAIR ===== */
+const crosshairPlugin = {
+  id: 'crosshair',
+
+  afterEvent(chart, args) {
+    const e = args.event;
+    const area = chart.chartArea;
+
+    // Chỉ kích hoạt khi chuột nằm trong chart
+    if (
+      !e ||
+      e.x < area.left ||
+      e.x > area.right ||
+      e.y < area.top ||
+      e.y > area.bottom
+    ) {
+      chart._crosshair = null;
+      return;
+    }
+
+    chart._crosshair = { x: e.x, y: e.y };
+  },
+
+  afterDraw(chart) {
+    const p = chart._crosshair;
+    if (!p) return;
+
+    const { ctx, chartArea } = chart;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 1;
+
+    ctx.beginPath();
+    ctx.moveTo(chartArea.left, p.y);
+    ctx.lineTo(chartArea.right, p.y);
+    ctx.moveTo(p.x, chartArea.top);
+    ctx.lineTo(p.x, chartArea.bottom);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+};
+
+/* ===== VALUE CHART ===== */
+new Chart(valueChart, {
+  type: "line",
+  data: {
+    labels,
+    datasets: [
+      {
+        label: "Market Value",
+        data: adjustedValue,
+        borderColor: "#22c55e",
+        backgroundColor: "rgba(34,197,94,.18)",
+        fill: true,
+        tension: 0.2,
+        pointRadius: 5
+      },
+      {
+        label: "Avg Offer Price",
+        data: avgOfferData,
+        borderColor: "#38bdf8",
+        borderDash: [6, 6],
+        tension: 0.2,
+        pointRadius: 0
+      },
+      {
+        label: "MA 2",
+        data: ma2,
+        borderColor: "#fb923c",
+        tension: 0.2,
+        pointRadius: 0
+      },
+      {
+        label: "MA 3",
+        data: ma3,
+        borderColor: "#a855f7",
+        tension: 0.2,
+        pointRadius: 0
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+
+    // 🔥 QUAN TRỌNG: interaction chuẩn cho crosshair
+    interaction: {
+      mode: "nearest",
+      intersect: false
+    },
+
+    plugins: {
+      legend: {
+        labels: {
+          color: "#cbd5f5"
+        }
+      },
+      tooltip: {
+        mode: "nearest",
+        intersect: false
+      }
+},
+
+    scales: {
+      y: {
+        grid: { color: "#1e293b" },
+        ticks: { color: "#cbd5f5" }
+      },
+      x: {
+        grid: { color: "#1e293b" },
+        ticks: { color: "#cbd5f5" }
+      }
+    }
+  },
+  plugins: [crosshairPlugin]
+});
+
+/* ===== SEARCH (FULL WEAPON LIST) ===== */
+
+const searchBox=document.getElementById("searchBox") || (()=>{});
+const sb=document.createElement("div");
+sb.id="searchBox";
+sb.innerHTML=`<input id="searchInput" placeholder="Tìm skin...">`;
+document.body.appendChild(sb);
+
+const searchInput=document.getElementById("searchInput");
+
+document.addEventListener("keydown",e=>{
+  if(e.key.length===1 && document.activeElement!==searchInput){
+    sb.style.display="block";
+    searchInput.focus();
+  }
+  if(e.key==="Escape") sb.style.display="none";
+});
+
+searchInput.oninput=()=>{
+  sb.querySelectorAll(".search-item").forEach(e=>e.remove());
+  skins.filter(s=>s.name.toLowerCase().includes(searchInput.value.toLowerCase()))
+       .forEach(s=>{
+         const d=document.createElement("div");
+         d.className="search-item";
+         d.textContent=s.name;
+         d.onclick=()=>location.href=s.url;
+         sb.appendChild(d);
+       });
+};
+
+
+/* ===== VOLUME CHART ===== */
+new Chart(volumeChart,{
+    type:"bar",
+    data:{
+        labels:[
+          "10/2024","11/2024","12/2024","1/2025","3/2025",
+          "4/2025","5/2025","6/2025","7/2025","8/2025",
+          "9/2025","10/2025","11/2025","12/2025","1/2026"
+        ],
+        datasets:[{
+            data:[1,0,0,2,0,0,0,0,3,0,0,1,0,0,0],
+            backgroundColor:[
+              "#22c55e", // 10/2024 🔴
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#22c55e",
+              "#ef4444", // 10/2025 🔴
+              "#22c55e",
+              "#22c55e",
+              "#22c55e"
+            ],
+
+        }]
+    },
+    options:{
+        responsive:true,
+        maintainAspectRatio:false,
+        plugins:{
+            legend:{display:false}
+        },
+        scales:{
+            x:{
+                ticks:{
+                    color:"#ffffff",      // 🔥 chữ ngày màu trắng
+                    font:{
+                        size:20,          // 🔥 chữ ngày to hơn
+weight:"bold"
+                    }
+                },
+                grid:{
+                    color:"#334155",      // 🔲 ô vuông
+                    lineWidth:1
+                }
+            },
+            y:{
+                min:0,
+                max:5,                  // 🔥 GIÁ TRỊ 0 → 5
+                ticks:{
+                    stepSize:1,          // mỗi đơn vị 1
+                    color:"#ffffff",     // 🔥 chữ số màu trắng
+                    font:{
+                        size:20,          // 🔥 số to hơn
+                        weight:"bold"
+                    }
+                },
+                grid:{
+                    color:"#334155",      // 🔲 ô vuông
+                    lineWidth:1
+                }
+            }
+        }
+    }
+});
+
+</script>
+</body>
+</html>
